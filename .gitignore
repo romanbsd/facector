@@ -1,0 +1,13 @@
+build/
+cmake-build-*/
+.cache/
+.DS_Store
+
+*.user
+*.swp
+*.swo
+
+models/
+*.onnx
+
+compile_commands.json
