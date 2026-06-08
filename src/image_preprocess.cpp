@@ -95,7 +95,13 @@ std::uint8_t sample_bilinear_u8_opencv_like(const RgbImage& image, float x, floa
     return static_cast<std::uint8_t>((value + kInterScale2 / 2) / kInterScale2);
 }
 
-std::array<float, 6> estimate_similarity_transform(const Landmark5& src, int target_width, int target_height) {
+// Closed-form least-squares fit of a similarity transform (uniform scale + rotation +
+// translation) mapping `src` onto the canonical ArcFace template scaled to the target size.
+// Representing each 2D point as a complex number z = x + iy reduces the 4-unknown linear
+// least-squares problem to s = sum(dst_c * conj(src_c)) / sum(|src_c|^2), t = mean(dst) - s * mean(src),
+// where s = a + ib encodes the combined rotation and scale. This is equivalent to (but far
+// simpler than) solving the corresponding 4x4 normal-equations system via Gaussian elimination.
+std::array<float, 6> estimate_similarity_transform(const Landmark5& src, int target_size) {
     constexpr Landmark5 kArcFace112 = {{
         {{38.2946f, 51.6963f}},
         {{73.5318f, 51.5014f}},
@@ -104,70 +110,42 @@ std::array<float, 6> estimate_similarity_transform(const Landmark5& src, int tar
         {{70.7299f, 92.2041f}},
     }};
 
-    const float scale_x = static_cast<float>(target_width) / 112.0f;
-    const float scale_y = static_cast<float>(target_height) / 112.0f;
+    const float scale = static_cast<float>(target_size) / 112.0f;
 
-    float normal[4][4] = {};
-    float rhs[4] = {};
-
+    float src_mean[2] = {0.0f, 0.0f};
+    float dst_mean[2] = {0.0f, 0.0f};
     for (size_t i = 0; i < src.size(); ++i) {
-        const float x = src[i][0];
-        const float y = src[i][1];
-        const float dst_x = kArcFace112[i][0] * scale_x;
-        const float dst_y = kArcFace112[i][1] * scale_y;
+        src_mean[0] += src[i][0];
+        src_mean[1] += src[i][1];
+        dst_mean[0] += kArcFace112[i][0] * scale;
+        dst_mean[1] += kArcFace112[i][1] * scale;
+    }
+    const float n = static_cast<float>(src.size());
+    src_mean[0] /= n;
+    src_mean[1] /= n;
+    dst_mean[0] /= n;
+    dst_mean[1] /= n;
 
-        const float row_x[4] = {x, -y, 1.0f, 0.0f};
-        const float row_y[4] = {y, x, 0.0f, 1.0f};
-        for (int r = 0; r < 4; ++r) {
-            rhs[r] += row_x[r] * dst_x + row_y[r] * dst_y;
-            for (int c = 0; c < 4; ++c) {
-                normal[r][c] += row_x[r] * row_x[c] + row_y[r] * row_y[c];
-            }
-        }
+    float numerator_a = 0.0f;
+    float numerator_b = 0.0f;
+    float denominator = 0.0f;
+    for (size_t i = 0; i < src.size(); ++i) {
+        const float sx = src[i][0] - src_mean[0];
+        const float sy = src[i][1] - src_mean[1];
+        const float dx = kArcFace112[i][0] * scale - dst_mean[0];
+        const float dy = kArcFace112[i][1] * scale - dst_mean[1];
+        numerator_a += dx * sx + dy * sy;
+        numerator_b += dy * sx - dx * sy;
+        denominator += sx * sx + sy * sy;
+    }
+    if (denominator < 1e-6f) {
+        throw std::runtime_error("failed to estimate face alignment transform");
     }
 
-    float aug[4][5] = {};
-    for (int r = 0; r < 4; ++r) {
-        for (int c = 0; c < 4; ++c) {
-            aug[r][c] = normal[r][c];
-        }
-        aug[r][4] = rhs[r];
-    }
-
-    for (int col = 0; col < 4; ++col) {
-        int pivot = col;
-        for (int row = col + 1; row < 4; ++row) {
-            if (std::abs(aug[row][col]) > std::abs(aug[pivot][col])) {
-                pivot = row;
-            }
-        }
-        if (std::abs(aug[pivot][col]) < 1e-6f) {
-            throw std::runtime_error("failed to estimate face alignment transform");
-        }
-        if (pivot != col) {
-            for (int c = col; c < 5; ++c) {
-                std::swap(aug[pivot][c], aug[col][c]);
-            }
-        }
-        const float div = aug[col][col];
-        for (int c = col; c < 5; ++c) {
-            aug[col][c] /= div;
-        }
-        for (int row = 0; row < 4; ++row) {
-            if (row == col) {
-                continue;
-            }
-            const float factor = aug[row][col];
-            for (int c = col; c < 5; ++c) {
-                aug[row][c] -= factor * aug[col][c];
-            }
-        }
-    }
-
-    const float a = aug[0][4];
-    const float b = aug[1][4];
-    const float tx = aug[2][4];
-    const float ty = aug[3][4];
+    const float a = numerator_a / denominator;
+    const float b = numerator_b / denominator;
+    const float tx = dst_mean[0] - (a * src_mean[0] - b * src_mean[1]);
+    const float ty = dst_mean[1] - (b * src_mean[0] + a * src_mean[1]);
     return {a, -b, tx, b, a, ty};
 }
 
@@ -253,8 +231,14 @@ RgbImage align_face_arcface(const RgbImage& image, const Landmark5& landmarks, i
     if (image.width <= 0 || image.height <= 0 || target_width <= 0 || target_height <= 0) {
         throw std::runtime_error("invalid alignment dimensions");
     }
+    if (target_width != target_height) {
+        // The ArcFace reference template is square; a similarity transform cannot map it onto
+        // a non-square target without anisotropic distortion, so reject that configuration here
+        // rather than silently producing a stretched alignment.
+        throw std::runtime_error("face alignment requires a square output size");
+    }
 
-    const std::array<float, 6> m = estimate_similarity_transform(landmarks, target_width, target_height);
+    const std::array<float, 6> m = estimate_similarity_transform(landmarks, target_width);
     const float det = m[0] * m[4] - m[1] * m[3];
     if (std::abs(det) < 1e-8f) {
         throw std::runtime_error("invalid face alignment transform");
@@ -308,8 +292,4 @@ TensorImage preprocess_rgb_nchw(const RgbImage& image, int target_width, int tar
     }
 
     return result;
-}
-
-TensorImage decode_and_preprocess_jpeg(const std::string& jpeg_bytes, int target_width, int target_height) {
-    return preprocess_rgb_nchw(decode_jpeg_rgb(jpeg_bytes), target_width, target_height, 127.5f, 127.5f);
 }

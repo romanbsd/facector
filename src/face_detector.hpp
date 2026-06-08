@@ -28,7 +28,6 @@ private:
     int input_height_ = 640;
     int fmc_ = 3;
     int num_anchors_ = 2;
-    bool use_keypoints_ = true;
     float detection_threshold_ = 0.5f;
     float nms_threshold_ = 0.4f;
     std::vector<int> strides_;

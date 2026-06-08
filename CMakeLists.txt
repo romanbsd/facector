@@ -149,6 +149,7 @@ add_executable(facector
     src/face_detector.cpp
     src/face_embedder.cpp
     src/image_preprocess.cpp
+    src/onnx_session.cpp
     src/main.cpp)
 
 target_include_directories(facector PRIVATE src)

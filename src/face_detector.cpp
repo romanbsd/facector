@@ -1,54 +1,13 @@
 #include "face_detector.hpp"
 
+#include "onnx_session.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <iostream>
-#include <numeric>
 #include <stdexcept>
 
-#ifdef FACECTOR_USE_COREML
-#include <coreml_provider_factory.h>
-#endif
-
 namespace {
-
-std::vector<std::string> read_names(const Ort::Session& session, bool inputs) {
-    Ort::AllocatorWithDefaultOptions allocator;
-    const size_t count = inputs ? session.GetInputCount() : session.GetOutputCount();
-    std::vector<std::string> names;
-    names.reserve(count);
-    for (size_t i = 0; i < count; ++i) {
-        auto name = inputs ? session.GetInputNameAllocated(i, allocator)
-                           : session.GetOutputNameAllocated(i, allocator);
-        names.emplace_back(name.get());
-    }
-    return names;
-}
-
-std::vector<const char*> as_c_strs(const std::vector<std::string>& values) {
-    std::vector<const char*> result;
-    result.reserve(values.size());
-    for (const auto& value : values) {
-        result.push_back(value.c_str());
-    }
-    return result;
-}
-
-std::unique_ptr<Ort::Session> make_session(Ort::Env& env, const std::string& model_path, bool with_accelerator) {
-    Ort::SessionOptions options;
-    options.SetIntraOpNumThreads(1);
-    options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
-    if (with_accelerator) {
-#ifdef FACECTOR_USE_CUDA
-        OrtCUDAProviderOptions cuda_options{};
-        options.AppendExecutionProvider_CUDA(cuda_options);
-#endif
-#ifdef FACECTOR_USE_COREML
-        Ort::ThrowOnError(OrtSessionOptionsAppendExecutionProvider_CoreML(options, COREML_FLAG_ENABLE_ON_SUBGRAPH));
-#endif
-    }
-    return std::make_unique<Ort::Session>(env, model_path.c_str(), options);
-}
 
 struct TensorView {
     const float* data = nullptr;
@@ -70,11 +29,11 @@ TensorView tensor_view(const Ort::Value& value, const char* name) {
         throw std::runtime_error(std::string(name) + " is empty");
     }
 
-    size_t cols = 1;
-    if (shape.size() >= 2 && shape.back() > 0) {
-        cols = static_cast<size_t>(shape.back());
+    if (shape.size() < 2 || shape.back() <= 0) {
+        throw std::runtime_error(std::string(name) + " has an unsupported (dynamic) trailing dimension");
     }
-    if (cols == 0 || elements % cols != 0) {
+    const size_t cols = static_cast<size_t>(shape.back());
+    if (elements % cols != 0) {
         throw std::runtime_error(std::string(name) + " has unsupported shape");
     }
     return {value.GetTensorData<float>(), elements / cols, cols};
@@ -128,6 +87,15 @@ float selection_value(const FaceDetection& detection, int width, int height) {
     const float area = std::max(0.0f, detection.x2 - detection.x1) * std::max(0.0f, detection.y2 - detection.y1);
     const float cx = (detection.x1 + detection.x2) * 0.5f - static_cast<float>(width) * 0.5f;
     const float cy = (detection.y1 + detection.y2) * 0.5f - static_cast<float>(height) * 0.5f;
+
+    // Alternative normalized score-biased selection. This is intentionally not used because
+    // InsightFace's reference pipeline ranks by raw area minus raw center-distance penalty.
+    // const float image_area = std::max(1.0f, static_cast<float>(width) * static_cast<float>(height));
+    // const float area_ratio = area / image_area;
+    // const float normalized_cx = cx / static_cast<float>(width);
+    // const float normalized_cy = cy / static_cast<float>(height);
+    // return detection.score * (area_ratio - 2.0f * (normalized_cx * normalized_cx + normalized_cy * normalized_cy));
+
     return area - (cx * cx + cy * cy) * 2.0f;
 }
 
@@ -175,30 +143,31 @@ FaceDetector::FaceDetector(Ort::Env& env, const std::string& model_path) {
     input_height_ = static_cast<int>(input_shape_[2]);
     input_width_ = static_cast<int>(input_shape_[3]);
 
+    bool has_keypoints = false;
     if (output_names_.size() == 6) {
         fmc_ = 3;
         strides_ = {8, 16, 32};
         num_anchors_ = 2;
-        use_keypoints_ = false;
+        has_keypoints = false;
     } else if (output_names_.size() == 9) {
         fmc_ = 3;
         strides_ = {8, 16, 32};
         num_anchors_ = 2;
-        use_keypoints_ = true;
+        has_keypoints = true;
     } else if (output_names_.size() == 10) {
         fmc_ = 5;
         strides_ = {8, 16, 32, 64, 128};
         num_anchors_ = 1;
-        use_keypoints_ = false;
+        has_keypoints = false;
     } else if (output_names_.size() == 15) {
         fmc_ = 5;
         strides_ = {8, 16, 32, 64, 128};
         num_anchors_ = 1;
-        use_keypoints_ = true;
+        has_keypoints = true;
     } else {
         throw std::runtime_error("unsupported SCRFD detector output count");
     }
-    if (!use_keypoints_) {
+    if (!has_keypoints) {
         throw std::runtime_error("SCRFD detector must include 5-point keypoint outputs for alignment");
     }
 }
