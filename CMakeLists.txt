@@ -28,7 +28,14 @@ set(FACECTOR_MODEL_URL
 set(FACECTOR_MODEL_FILE
     "${CMAKE_BINARY_DIR}/models/w600k_r50.onnx"
     CACHE FILEPATH "Path where the default ONNX model is stored")
+set(FACECTOR_DETECTOR_MODEL_URL
+    "https://huggingface.co/deepghs/insightface/resolve/main/buffalo_l/det_10g.onnx"
+    CACHE STRING "URL for the InsightFace SCRFD detector ONNX model")
+set(FACECTOR_DETECTOR_MODEL_FILE
+    "${CMAKE_BINARY_DIR}/models/det_10g.onnx"
+    CACHE FILEPATH "Path where the default SCRFD detector ONNX model is stored")
 get_filename_component(FACECTOR_MODEL_DIR "${FACECTOR_MODEL_FILE}" DIRECTORY)
+get_filename_component(FACECTOR_DETECTOR_MODEL_DIR "${FACECTOR_DETECTOR_MODEL_FILE}" DIRECTORY)
 
 set(FACECTOR_ORT_VERSION "1.18.1" CACHE STRING "ONNX Runtime binary release version")
 
@@ -129,10 +136,17 @@ if(FACECTOR_DOWNLOAD_MODEL)
         COMMAND "${CMAKE_COMMAND}" "-Durl=${FACECTOR_MODEL_URL}" "-Doutput=${FACECTOR_MODEL_FILE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/download_file.cmake"
         COMMENT "Downloading InsightFace ONNX model"
         VERBATIM)
-    add_custom_target(download_model ALL DEPENDS "${FACECTOR_MODEL_FILE}")
+    add_custom_command(
+        OUTPUT "${FACECTOR_DETECTOR_MODEL_FILE}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${FACECTOR_DETECTOR_MODEL_DIR}"
+        COMMAND "${CMAKE_COMMAND}" "-Durl=${FACECTOR_DETECTOR_MODEL_URL}" "-Doutput=${FACECTOR_DETECTOR_MODEL_FILE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/download_file.cmake"
+        COMMENT "Downloading InsightFace SCRFD detector ONNX model"
+        VERBATIM)
+    add_custom_target(download_model ALL DEPENDS "${FACECTOR_MODEL_FILE}" "${FACECTOR_DETECTOR_MODEL_FILE}")
 endif()
 
 add_executable(facector
+    src/face_detector.cpp
     src/face_embedder.cpp
     src/image_preprocess.cpp
     src/main.cpp)
@@ -145,7 +159,8 @@ if(FACECTOR_DOWNLOAD_MODEL)
 endif()
 
 target_compile_definitions(facector PRIVATE
-    FACECTOR_DEFAULT_MODEL_PATH="$<SHELL_PATH:${FACECTOR_MODEL_FILE}>")
+    FACECTOR_DEFAULT_MODEL_PATH="$<SHELL_PATH:${FACECTOR_MODEL_FILE}>"
+    FACECTOR_DEFAULT_DETECTOR_MODEL_PATH="$<SHELL_PATH:${FACECTOR_DETECTOR_MODEL_FILE}>")
 
 if(FACECTOR_USE_CUDA)
     target_compile_definitions(facector PRIVATE FACECTOR_USE_CUDA=1)

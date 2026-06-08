@@ -1,5 +1,4 @@
 #include "face_embedder.hpp"
-
 #include <cstdlib>
 #include <exception>
 #include <iomanip>
@@ -83,11 +82,12 @@ std::string json_vector(const std::vector<float>& values) {
 
 int main() {
     const std::string model_path = getenv_or_default("FACECTOR_MODEL", FACECTOR_DEFAULT_MODEL_PATH);
+    const std::string detector_model_path = getenv_or_default("FACECTOR_DETECTOR_MODEL", FACECTOR_DEFAULT_DETECTOR_MODEL_PATH);
     const std::string host = getenv_or_default("FACECTOR_HOST", "0.0.0.0");
     const int port = getenv_int_or_default("FACECTOR_PORT", 8080);
 
     try {
-        FaceEmbedder embedder(model_path);
+        FaceEmbedder embedder(model_path, detector_model_path);
 
         httplib::Server server;
 
@@ -114,6 +114,7 @@ int main() {
 
         std::cerr << "facector listening on " << host << ':' << port << '\n';
         std::cerr << "model: " << model_path << '\n';
+        std::cerr << "detector: " << detector_model_path << '\n';
         if (!server.listen(host, port)) {
             std::cerr << "failed to listen on " << host << ':' << port << '\n';
             return 1;

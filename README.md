@@ -8,13 +8,14 @@ The build downloads:
 - libjpeg-turbo
 - cpp-httplib
 - the default InsightFace `buffalo_l` recognition model, `w600k_r50.onnx`
+- the default InsightFace `buffalo_l` SCRFD detector model, `det_10g.onnx`
 
 The service exposes:
 
 - `GET /health`
 - `POST /embed` with a raw JPEG body and `Content-Type: image/jpeg`
 
-`POST /embed` decodes the JPEG, center-crops and resizes it to the ONNX input size, normalizes RGB pixels to `[-1, 1]`, runs the model, L2-normalizes the output, and returns the embedding as a JSON array.
+`POST /embed` decodes the JPEG, detects the best face with SCRFD, aligns it with the ArcFace 5-point template, normalizes RGB pixels to `[-1, 1]`, runs the recognition model, and returns the raw embedding as a JSON array.
 
 ## Build
 
@@ -46,6 +47,7 @@ cmake --build build
 Optional environment variables:
 
 - `FACECTOR_MODEL`: path to an ONNX model
+- `FACECTOR_DETECTOR_MODEL`: path to an SCRFD detector ONNX model with 5-point landmark outputs
 - `FACECTOR_HOST`: bind host, default `0.0.0.0`
 - `FACECTOR_PORT`: bind port, default `8080`
 
@@ -60,4 +62,4 @@ curl -sS \
 
 ## Notes
 
-The default endpoint assumes the JPEG already contains a reasonably aligned face. InsightFace recognition models such as `w600k_r50.onnx` are recognizers, not detectors, so production use usually adds a detector and landmark-based alignment before calling `/embed`.
+If multiple faces are present, the service embeds the face with the best area-plus-center score after NMS.

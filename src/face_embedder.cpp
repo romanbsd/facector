@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
-#include <numeric>
 #include <stdexcept>
 
 #ifdef FACECTOR_USE_COREML
@@ -58,17 +57,6 @@ std::vector<int64_t> normalize_input_shape(std::vector<int64_t> shape) {
     return shape;
 }
 
-void l2_normalize(std::vector<float>& values) {
-    const float squared_norm = std::inner_product(values.begin(), values.end(), values.begin(), 0.0f);
-    if (squared_norm <= 0.0f) {
-        return;
-    }
-    const float norm = std::sqrt(squared_norm);
-    for (float& value : values) {
-        value /= norm;
-    }
-}
-
 std::unique_ptr<Ort::Session> make_session(Ort::Env& env, const std::string& model_path, bool with_accelerator) {
     Ort::SessionOptions options;
     options.SetIntraOpNumThreads(1);
@@ -87,8 +75,10 @@ std::unique_ptr<Ort::Session> make_session(Ort::Env& env, const std::string& mod
 
 }  // namespace
 
-FaceEmbedder::FaceEmbedder(const std::string& model_path)
+FaceEmbedder::FaceEmbedder(const std::string& model_path, const std::string& detector_model_path)
     : env_(ORT_LOGGING_LEVEL_WARNING, "facector") {
+    detector_ = std::make_unique<FaceDetector>(env_, detector_model_path);
+
 #if defined(FACECTOR_USE_CUDA) || defined(FACECTOR_USE_COREML)
     try {
         session_ = make_session(env_, model_path, /*with_accelerator=*/true);
@@ -118,7 +108,10 @@ FaceEmbedder::FaceEmbedder(const std::string& model_path)
 }
 
 std::vector<float> FaceEmbedder::embed_jpeg(const std::string& jpeg_bytes) {
-    TensorImage image = decode_and_preprocess_jpeg(jpeg_bytes, input_width_, input_height_);
+    RgbImage source = decode_jpeg_rgb(jpeg_bytes);
+    const FaceDetection face = detector_->detect_best(source);
+    RgbImage aligned = align_face_arcface(source, face.landmarks, input_width_, input_height_);
+    TensorImage image = preprocess_rgb_nchw(aligned, input_width_, input_height_, 127.5f, 127.5f);
     Ort::MemoryInfo memory_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
         memory_info,
@@ -145,7 +138,5 @@ std::vector<float> FaceEmbedder::embed_jpeg(const std::string& jpeg_bytes) {
     }
     const size_t output_count = output_info.GetElementCount();
     const float* output_data = outputs.front().GetTensorData<float>();
-    std::vector<float> embedding(output_data, output_data + output_count);
-    l2_normalize(embedding);
-    return embedding;
+    return {output_data, output_data + output_count};
 }
