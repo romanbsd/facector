@@ -1,0 +1,9 @@
+.git
+.serena
+build
+cmake-build-*
+.cache
+.DS_Store
+models
+*.onnx
+compile_commands.json
